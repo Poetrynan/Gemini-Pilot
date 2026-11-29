@@ -34,6 +34,10 @@ Thumbs.db
 *.swp
 *.swo
 
+# ======================== Tooling / Agent State ========================
+.playwright-cli/
+.workbuddy/
+
 # ======================== Internal / Scratch Files ========================
 .agents/
 .zcode/

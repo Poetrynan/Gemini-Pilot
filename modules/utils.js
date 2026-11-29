@@ -88,12 +88,185 @@
 
   /**
    * Queries and returns Gemini sidebar container.
+   * New Gemini UI uses <side-navigation-v2> / <bard-sidenav>; legacy UI uses
+   * <aside> / <nav>. Prefer the newest known shell, then fall back.
    * @returns {Element|null}
    */
   function findSidebar() {
     return document.querySelector(
-      'aside, nav, [role="navigation"], .sidebar-container, .side-nav-content'
+      'side-navigation-v2, bard-sidenav, mat-sidenav, [role="complementary"], aside, nav, [role="navigation"], .sidebar-container, .side-nav-content, .mat-drawer-inner-container'
     ) || null;
+  }
+
+  // ======================== Conversation row discovery ========================
+  // Gemini has shipped several sidebar DOM generations:
+  //   legacy : <conversation-item-viewer> / <li role="listitem"> + <button aria-label="More options">
+  //   current: <gem-list-item role="listitem"> / <gem-icon-button aria-label="More options for ...">
+  // These selectors intentionally cover BOTH so a partial rollout cannot break us.
+
+  // Current UI is a React island (verified from sidenav-D9b9p_Gh.js):
+  //   row   -> <... data-test-id="conversation" data-conversation-id="...">
+  //   dots  -> <button data-test-id="actions-menu-button">
+  //   title -> <... data-test-id="conversation-title">
+  const CONV_ROW_SELECTOR = [
+    '[data-test-id="conversation"]',
+    '[data-conversation-id]',
+    '[data-testid="conversation"]',
+    'conversation-item-viewer',
+    '[data-test-id*="conversation-item"]',
+    'gem-list-item',
+    'li',
+    '[role="listitem"]',
+    '[role="option"]',
+    '.mat-list-item',
+    '.conversation-item-container'
+  ].join(', ');
+
+  const MENU_TRIGGER_SELECTOR = [
+    '[data-test-id="actions-menu-button"]',
+    '[data-testid="actions-menu-button"]',
+    'button[aria-label*="options" i]',
+    'button[aria-label*="More" i]',
+    'button[aria-label*="选项" i]',
+    'button[aria-label*="更多" i]',
+    'button[aria-haspopup="menu"]',
+    '[aria-haspopup="menu"]',
+    '.mat-mdc-menu-trigger',
+    'gem-icon-button',
+    '[data-test-id*="more" i]',
+    '[data-testid*="more" i]',
+    '[data-test-id*="option" i]'
+  ].join(', ');
+
+  const CONV_ANCHOR_SELECTOR =
+    'a[href*="/app/"], a[href*="conversation"], [data-conversation-id], [data-test-id="conversation"], [data-test-id*="conversation"]';
+
+  /** Cheap visibility test that works for custom elements too. */
+  function isVisibleEl(el) {
+    if (!el || typeof el !== 'object' || !('nodeType' in el)) return false;
+    return (el.offsetWidth > 0 || el.offsetHeight > 0) && (el.textContent || '').trim().length > 0;
+  }
+
+  /** Guard against accidentally treating the whole list container as one row. */
+  function looksLikeRow(el) {
+    if (!el || el === document.body || el === document.documentElement) return false;
+    if (!isVisibleEl(el)) return false;
+    const anchors = el.querySelectorAll ? el.querySelectorAll(CONV_ANCHOR_SELECTOR) : [];
+    return anchors.length <= 3;
+  }
+
+  /** Walk up at most 6 levels from a trigger/anchor to its conversation row. */
+  function closestRow(node) {
+    let cur = node;
+    for (let i = 0; cur && i < 6; i++) {
+      if (cur.matches && cur.matches(CONV_ROW_SELECTOR) && looksLikeRow(cur)) return cur;
+      cur = cur.parentElement;
+    }
+    return null;
+  }
+
+  /**
+   * Find conversation rows in the sidebar across all known DOM generations.
+   * Three strategies, in order of confidence:
+   *   1. three-dots menu triggers -> closest row
+   *   2. conversation anchors     -> closest row
+   *   3. row candidates that actually contain a conversation anchor
+   * @returns {Element[]}
+   */
+  function findConversationItems() {
+    function collect(container) {
+      let rows = [];
+
+      Array.from(container.querySelectorAll(MENU_TRIGGER_SELECTOR)).forEach((trigger) => {
+        if (!isVisibleEl(trigger)) return;
+        const row = closestRow(trigger);
+        if (row) rows.push(row);
+      });
+
+      if (rows.length === 0) {
+        Array.from(container.querySelectorAll(CONV_ANCHOR_SELECTOR)).forEach((anchor) => {
+          const row = closestRow(anchor) ||
+            anchor.closest('li, [role="listitem"], gem-list-item, .mat-list-item') ||
+            (looksLikeRow(anchor.parentElement) ? anchor.parentElement : null);
+          if (row) rows.push(row);
+        });
+      }
+
+      if (rows.length === 0) {
+        Array.from(container.querySelectorAll(CONV_ROW_SELECTOR)).forEach((row) => {
+          if (looksLikeRow(row) && row.querySelector(CONV_ANCHOR_SELECTOR)) rows.push(row);
+        });
+      }
+
+      return Array.from(new Set(rows.filter(looksLikeRow)));
+    }
+
+    const sidebar = findSidebar() || document.body;
+    let rows = collect(sidebar);
+    // If the guessed shell container is wrong (Google rolls out yet another
+    // wrapper), never silently return zero — fall back to a page-wide scan.
+    if (rows.length === 0 && sidebar !== document.body) rows = collect(document.body);
+
+    return rows.sort((a, b) => (a.compareDocumentPosition(b) & Node.DOCUMENT_POSITION_FOLLOWING) ? -1 : 1);
+  }
+
+  /** Locate the three-dots trigger inside a conversation row (any DOM generation). */
+  function findMenuTriggerFor(row) {
+    if (!row) return null;
+    const preferred = row.querySelector(
+      '[data-test-id="actions-menu-button"], [data-testid="actions-menu-button"]'
+    );
+    const labelled = row.querySelector(
+      '[aria-label*="options" i], [aria-label*="More" i], [aria-label*="选项" i], [aria-label*="更多" i], [aria-label*="option" i]'
+    );
+    const trigger = preferred || labelled || row.querySelector(MENU_TRIGGER_SELECTOR);
+    if (!trigger) return null;
+    // A custom-element host (gem-icon-button) does not reliably forward a
+    // synthetic .click() to its inner <button>. Click the real button instead.
+    if (trigger.matches && trigger.matches('gem-icon-button, gem-menu-item')) {
+      const inner = trigger.querySelector('button');
+      if (inner) return inner;
+    }
+    return trigger;
+  }
+
+  const _convIdCache = new WeakMap();
+
+  /**
+   * Stable per-row id: href first, then framework test id, then normalized text.
+   * Cached so repeated calls during batch delete never drift.
+   * @param {Element} row
+   * @param {number} [index]
+   * @returns {string}
+   */
+  function getStableConvId(row, index) {
+    if (!row) return 'conv_default';
+    if (_convIdCache.has(row)) return _convIdCache.get(row);
+
+    let id = null;
+    // React island puts the real id directly on the row. Prefer it over href.
+    if (row.getAttribute) {
+      id = row.getAttribute('data-conversation-id') || null;
+    }
+    if (!id && row.querySelector) {
+      const owned = row.querySelector('[data-conversation-id]');
+      if (owned) id = owned.getAttribute('data-conversation-id');
+    }
+    if (!id) {
+      const anchor = row.querySelector ? row.querySelector(CONV_ANCHOR_SELECTOR) : null;
+      if (anchor) id = getConversationIdFromHref(anchor.getAttribute('href') || '');
+    }
+    if (!id) {
+      const own = row.getAttribute && (row.getAttribute('data-test-id') || row.getAttribute('data-testid') || row.id);
+      if (own && own.length < 120) id = own;
+    }
+    if (!id) {
+      const text = cleanText(row.textContent || '').slice(0, 80);
+      id = text ? text + '#' + (index || 0) : 'conv_' + (index || 0);
+    }
+
+    _convIdCache.set(row, id);
+    return id;
   }
 
   /**
@@ -285,6 +458,13 @@
     debounce,
     getConversationIdFromHref,
     findSidebar,
+    findConversationItems,
+    findMenuTriggerFor,
+    getStableConvId,
+    isVisibleEl,
+    MENU_TRIGGER_SELECTOR,
+    CONV_ROW_SELECTOR,
+    CONV_ANCHOR_SELECTOR,
     isDark,
     createEl,
     storageGet,

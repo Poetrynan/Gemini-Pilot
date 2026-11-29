@@ -14,7 +14,7 @@
 
 **English** | [中文版](README_CN.md)
 
-[Key Features](#-key-features) • [Installation](#-installation) • [Usage & Shortcuts](#-usage--shortcuts) • [Architecture](#-architecture) • [Privacy](#-privacy--security)
+[Key Features](#-key-features) • [Installation](#-installation) • [Usage & Shortcuts](#-usage--shortcuts) • [Architecture](#-architecture) • [Compatibility](#-compatibility) • [Changelog](CHANGELOG.md) • [Privacy](#-privacy--security)
 
 ---
 
@@ -91,6 +91,14 @@ Gemini Pilot extends Google Gemini by injecting lightweight, non-destructive sub
       │   batch-delete.js)      │                │  content.css)           │
       └─────────────────────────┘                └─────────────────────────┘
 ```
+
+---
+
+## 🔧 Compatibility
+
+Gemini ships frontend redesigns regularly. Batch selection uses a centralised selector compatibility layer (`modules/utils.js`) that supports both the legacy and current sidebar DOM generations, plus a read-only self-check (`GTBatchDelete.diagnose()`) and a visible `⚠ 0 rows` indicator on the floating bar. When Google changes the DOM again, these make it straightforward to identify which stage failed.
+
+See the [DOM Compatibility & Debugging Guide](docs/DOM_COMPATIBILITY.md) and the [Changelog](CHANGELOG.md).
 
 ---
 
@@ -194,6 +202,9 @@ Gemini Pilot/
 │   ├── folders.js         # Folders section: storage, drag-and-drop, 3-dots observer
 │   └── integration.js     # Module boundary manager (maintains right panel purity)
 ├── icons/                 # Extension icons (16px, 32px, 48px, 128px)
+├── docs/
+│   └── DOM_COMPATIBILITY.md  # Gemini DOM compatibility & debugging guide
+├── CHANGELOG.md           # Version history and bug-fix records
 ├── README.md              # English project documentation
 └── README_CN.md           # Chinese project documentation
 ```

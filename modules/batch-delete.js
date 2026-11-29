@@ -30,41 +30,39 @@
   }
 
   function getConversationItems() {
+    // Centralised discovery lives in GTUtils so the entry injector and the
+    // checkbox injector always agree on what a "conversation row" is.
+    if (window.GTUtils && typeof window.GTUtils.findConversationItems === 'function') {
+      return window.GTUtils.findConversationItems();
+    }
+
+    // Fallback for an older GTUtils build (legacy DOM only).
     const sidebar = findSidebar();
     if (!sidebar) return [];
-
-    // Strategy 1: Find 3-dots menu buttons inside sidebar
     const menuBtns = Array.from(sidebar.querySelectorAll(
       'button[aria-label*="options" i], button[aria-label*="More" i], button[aria-label*="选项" i], button[aria-label*="更多" i], button[aria-haspopup="menu"], .mat-mdc-menu-trigger'
     )).filter(btn => (btn.offsetWidth > 0 || btn.offsetHeight > 0));
-
-    let items = menuBtns.map(btn => {
-      const parent = btn.closest('conversation-item-viewer, li, [role="listitem"], .mat-list-item, .conversation-item-container') || btn.parentElement?.parentElement;
-      return parent;
-    }).filter(Boolean);
-
-    // Strategy 2: If strategy 1 yields 0, fallback to anchor search in sidebar
+    let items = menuBtns.map(btn => btn.closest(
+      'conversation-item-viewer, li, [role="listitem"], .mat-list-item, .conversation-item-container'
+    ) || btn.parentElement?.parentElement).filter(Boolean);
     if (items.length === 0) {
       const anchors = Array.from(sidebar.querySelectorAll('a[href*="/app/"], a[href*="conversations"], [data-test-id*="conversation"]'));
       items = anchors.map(a => a.closest('conversation-item-viewer, li, [role="listitem"], .mat-list-item') || a);
     }
-
-    return Array.from(new Set(items)).filter(item => {
-      if (!item) return false;
-      return (item.offsetWidth > 0 || item.offsetHeight > 0) && (item.textContent || '').trim().length > 0;
-    });
+    return Array.from(new Set(items)).filter(item =>
+      item && (item.offsetWidth > 0 || item.offsetHeight > 0) && (item.textContent || '').trim().length > 0);
   }
 
-  function getConversationId(conv) {
+  function getConversationId(conv, index) {
     if (!conv) return 'conv_default';
+    if (window.GTUtils && typeof window.GTUtils.getStableConvId === 'function') {
+      return window.GTUtils.getStableConvId(conv, index);
+    }
+    // Legacy fallback
     const link = conv.querySelector('a[href*="/app/"]') ||
                  (conv.matches && conv.matches('a[href*="/app/"]') ? conv : null) ||
                  (conv.closest && conv.closest('a[href*="/app/"]')) || conv;
     const href = link.getAttribute('href') || link.dataset?.testId || link.getAttribute('data-test-id') || '';
-    if (window.GTUtils && typeof window.GTUtils.getConversationIdFromHref === 'function') {
-      const id = window.GTUtils.getConversationIdFromHref(href);
-      if (id) return id;
-    }
     const match = href.match(/\/app\/(conversations\/)?([A-Za-z0-9_-]+)/);
     if (match) return match[2];
     return (conv.textContent || '').trim().substring(0, 30);
@@ -91,6 +89,7 @@
       <div class="gt-batch-bar-content">
         <span class="gt-batch-bar-title">⚡ Batch Select</span>
         <span class="gt-batch-bar-count">Selected: <strong id="gt-selected-count">0</strong></span>
+        <span class="gt-batch-bar-diag" id="gt-batch-diag" style="color:#c0392b;font-size:11px;margin-left:4px"></span>
         <button class="gt-btn gt-batch-bar-select-all" id="gt-select-all-btn">Select All</button>
         <button class="gt-btn gt-btn-danger gt-batch-bar-delete" disabled>Delete Selected</button>
         <button class="gt-btn gt-batch-bar-cancel" title="Cancel">✕ Cancel</button>
@@ -117,12 +116,30 @@
     updateCount();
   }
 
+  let emptyDiscoveryWarned = false;
+
   function injectCheckboxes() {
     if (!isDeleteMode) return;
     const conversations = getConversationItems();
 
+    const diagEl = document.getElementById('gt-batch-diag');
+    if (diagEl) diagEl.textContent = conversations.length === 0 ? '⚠ 0 rows' : '';
+
+    if (conversations.length === 0 && !emptyDiscoveryWarned) {
+      emptyDiscoveryWarned = true;
+      console.warn('[GT Batch Delete] No rows. sidebar=%o, dataTestId=%d, dataConvId=%d, appAnchors=%d',
+        findSidebar(),
+        document.querySelectorAll('[data-test-id="conversation"]').length,
+        document.querySelectorAll('[data-conversation-id]').length,
+        document.querySelectorAll('a[href*="/app/"]').length);
+    } else if (conversations.length > 0) {
+      emptyDiscoveryWarned = false;
+    }
+
     conversations.forEach((conv, idx) => {
-      const convId = getConversationId(conv);
+      const convId = getConversationId(conv, idx);
+      // Pin the id on the row so later re-renders / shift-select keep the same key.
+      try { conv.dataset.gtConvId = convId; } catch (e) { /* noop */ }
       const isSelected = selectedConversations.has(convId);
       let checkbox = conv.querySelector('.gt-conv-checkbox');
 
@@ -362,9 +379,12 @@
   async function deleteConversation(conv) {
     const LOG = '[GT Batch Delete]';
 
-    // Step 1: Find and click the 3-dots menu button
-    const menuBtn = conv.querySelector(
-      'button[aria-label*="options" i], button[aria-label*="More" i], button[aria-label*="选项" i], button[aria-label*="更多" i], button[aria-label*="option" i], button[aria-haspopup="menu"], .mat-mdc-menu-trigger'
+    // Step 1: Find and click the 3-dots menu button.
+    // Legacy UI uses <button>; current UI uses <gem-icon-button> / other hosts.
+    const menuBtn = (window.GTUtils && typeof window.GTUtils.findMenuTriggerFor === 'function'
+      ? window.GTUtils.findMenuTriggerFor(conv)
+      : null) || conv.querySelector(
+      'button[aria-label*="options" i], button[aria-label*="More" i], button[aria-label*="选项" i], button[aria-label*="更多" i], button[aria-label*="option" i], button[aria-haspopup="menu"], [aria-haspopup="menu"], gem-icon-button, .mat-mdc-menu-trigger'
     );
     if (!menuBtn) throw new Error('Menu button not found');
 
@@ -375,7 +395,7 @@
 
     // Step 2: Wait for the menu to appear and find the Delete option
     const menu = await waitFor(() => {
-      const menus = document.querySelectorAll('[role="menu"], .mat-mdc-menu-panel, mat-menu-content');
+      const menus = document.querySelectorAll('[role="menu"], .mat-mdc-menu-panel, mat-menu-content, gem-menu');
       return Array.from(menus).find(m => {
         if (m.closest && m.closest('.gt-dialog-overlay')) return false;
         return (m.offsetWidth > 0 || m.offsetHeight > 0);
@@ -725,11 +745,41 @@
     });
   }
 
+  /**
+   * Read-only self-check. If the floating bar shows but no checkboxes appear,
+   * paste `GTBatchDelete.diagnose()` in the DevTools console and send the output.
+   */
+  function diagnose() {
+    const items = getConversationItems();
+    const sidebar = findSidebar();
+    const result = {
+      mode: isDeleteMode ? 'active' : 'idle',
+      sidebar: sidebar ? { tag: sidebar.tagName.toLowerCase(), cls: String(sidebar.className).slice(0, 160) } : null,
+      rows: items.length,
+      checkboxes: document.querySelectorAll('.gt-conv-checkbox').length,
+      anchorsInSidebar: (sidebar || document.body).querySelectorAll(
+        (window.GTUtils && window.GTUtils.CONV_ANCHOR_SELECTOR) || 'a[href*="/app/"]'
+      ).length,
+      rowsDetail: items.slice(0, 8).map((row, i) => ({
+        tag: row.tagName.toLowerCase(),
+        id: getConversationId(row, i),
+        text: (row.textContent || '').trim().slice(0, 60),
+        hasTrigger: !!(window.GTUtils && typeof window.GTUtils.findMenuTriggerFor === 'function'
+          ? window.GTUtils.findMenuTriggerFor(row)
+          : row.querySelector('button, [aria-haspopup="menu"], gem-icon-button'))
+      }))
+    };
+    console.table(result.rowsDetail);
+    console.log('[GT Batch Delete] diagnose:', result);
+    return result;
+  }
+
   // Public API
   window.GTBatchDelete = {
     enter: enterBatchMode,
     exit: exitBatchMode,
-    isActive: () => isDeleteMode
+    isActive: () => isDeleteMode,
+    diagnose
   };
 
 })();

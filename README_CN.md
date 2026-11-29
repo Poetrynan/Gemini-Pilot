@@ -14,7 +14,7 @@
 
 [English](README.md) | **中文版**
 
-[核心功能](#-核心功能) • [安装说明](#-安装说明) • [快捷键指南](#-快捷键指南) • [架构原理](#-系统架构) • [隐私安全](#-隐私与安全)
+[核心功能](#-核心功能) • [安装说明](#-安装说明) • [快捷键指南](#-快捷键指南) • [架构原理](#-系统架构) • [兼容性](#-兼容性说明) • [更新日志](CHANGELOG.md) • [隐私安全](#-隐私与安全)
 
 ---
 
@@ -94,6 +94,14 @@ Gemini Pilot 通过向当前页面注入轻量级子模块增强 Google Gemini U
 
 ---
 
+## 🔧 兼容性说明
+
+Gemini 前端会不定期进行 DOM 改版。批量选择通过集中式选择器兼容层（`modules/utils.js`）同时支持新旧两代侧边栏标记，并内置只读自检 `GTBatchDelete.diagnose()` 与浮条 `⚠ 0 rows` 提示——即使 Google 再次调整 DOM，也能快速定位故障层级。
+
+详见 [DOM 兼容层与排障手册](docs/DOM_COMPATIBILITY.md) 与 [变更日志](CHANGELOG.md)。
+
+---
+
 ## 🚀 安装说明
 
 ### 💙 Google Chrome 与 Microsoft Edge
@@ -154,6 +162,9 @@ Gemini Pilot/
 │   ├── folders.js         # 文件夹分组引擎：存储、拖拽与三点菜单观察器
 │   └── integration.js     # 模块边界管理器（保持右侧面板纯洁性）
 ├── icons/                 # 扩展图标集 (16px, 32px, 48px, 128px)
+├── docs/
+│   └── DOM_COMPATIBILITY.md  # Gemini DOM 兼容层与排障手册
+├── CHANGELOG.md           # 版本变更与 BUG 修复记录
 ├── README.md              # 英文 README 引导文档
 └── README_CN.md           # 中文 README 引导文档
 ```
