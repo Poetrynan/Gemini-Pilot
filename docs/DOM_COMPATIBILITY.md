@@ -47,6 +47,20 @@ If the guessed sidebar shell (`side-navigation-v2`, `aside`, `nav`, …) yields 
 
 Results are cached in a `WeakMap`, so re-renders and Shift-range selection never drift to a different key.
 
+## Deletion flow across frameworks
+
+The per-row deletion engine must survive two menu implementations:
+
+| Step | Legacy CDK | Current React island |
+| :--- | :--- | :--- |
+| Trigger | `button[aria-label*="options"]` | `[data-test-id="actions-menu-button"]` (hover-gated) |
+| Open menu | `.click()` | `pointerdown` + `pointerup` + `.click()` |
+| Menu surface | `[role="menu"]`, `.mat-mdc-menu-panel` | `[data-test-id*="actions-menu"]`, or the `delete-button` itself as a fingerprint |
+| Delete action | `[role="menuitem"]` with delete text | `[data-test-id="delete-button"]` first, text match as fallback |
+| Confirm dialog | `.cdk-overlay-pane` with `[role="dialog"]` | any visible dialog surface / React portal, then a page-wide destructive-button scan |
+
+`GTUtils.wakeMenuTrigger()` simulates pointer entry on the row so the React actions button is rendered before it is clicked. Failure reasons from each row are collected and shown in the result dialog, making a stalled run diagnosable without DevTools.
+
 ## Custom-element click trap
 
 Clicking a custom-element host with a synthetic `.click()` does not reliably reach the inner `<button>` that owns the menu trigger. `findMenuTriggerFor()` therefore prefers the real `<button>` inside `[data-test-id="actions-menu-button"]`, and falls back to the legacy labelled button.

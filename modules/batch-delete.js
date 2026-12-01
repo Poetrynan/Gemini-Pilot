@@ -303,6 +303,7 @@
 
       let deleted = 0;
       let failed = 0;
+      const failureReasons = [];
 
       while (selectedConversations.size > 0) {
         const conversations = getConversationItems();
@@ -321,6 +322,7 @@
           deleted++;
         } catch (e) {
           console.error('[GT Batch Delete] Failed to delete item:', e);
+          failureReasons.push((e && e.message) || String(e));
           failed++;
         } finally {
           selectedConversations.delete(convId);
@@ -332,7 +334,7 @@
         if (progressText) progressText.textContent = `${processed}/${totalToProcess}`;
       }
 
-      showResultDialog(deleted, failed);
+      showResultDialog(deleted, failed, failureReasons);
     } finally {
       // Dismiss all lingering Gemini-native overlay menus, dialogs, and backdrops
       // BEFORE removing the hiding CSS, so they don't flash on screen.
@@ -376,171 +378,128 @@
     }, 50);
   }
 
+  const DELETE_KEYWORDS = [
+    'delete', '删除', '刪除', '削除', 'löschen', 'eliminar', 'supprimer',
+    'elimina', 'eliminare', 'excluir', 'deletar', 'apagar', '삭제', 'удалить',
+    'удаление', 'हट', 'मिटा', 'حذف', 'sil', 'verwijderen', 'usuń', 'xóa', 'ลบ', 'hapus'
+  ];
+  const CANCEL_KEYWORDS = [
+    'cancel', '取消', '취소', 'abbrechen', 'cancelar', 'annuler',
+    'annulla', 'отмена', 'キャンセル', 'batal', 'hủy'
+  ];
+  const CONFIRM_KEYWORDS = [
+    'confirm', '确认', '確認', '確定', 'delete', '删除', '刪除', '削除', 'löschen', 'eliminar', 'supprimer',
+    'bestätigen', 'confirmar', 'confirmer', 'conferma', '확인', '삭제', 'подтвердить',
+    'onayla', 'bevestigen', 'potwierdź', 'xác nhận', 'ยืนยัน', 'konfirmasi'
+  ];
+  const isCancel = (b) => CANCEL_KEYWORDS.some(kw =>
+    ((b.textContent || '') + ' ' + (b.getAttribute('aria-label') || '')).toLowerCase().includes(kw));
+  const isDestructive = (b) => DELETE_KEYWORDS.concat(CONFIRM_KEYWORDS).some(kw =>
+    ((b.textContent || '') + ' ' + (b.getAttribute('aria-label') || '')).toLowerCase().includes(kw));
+
+  /** True if a node is part of one of our own dialogs. */
+  function isOwnUI(node) {
+    return !!(node && node.closest && node.closest('.gt-dialog-overlay, #gt-batch-floating-bar'));
+  }
+
   async function deleteConversation(conv) {
     const LOG = '[GT Batch Delete]';
 
-    // Step 1: Find and click the 3-dots menu button.
-    // Legacy UI uses <button>; current UI uses <gem-icon-button> / other hosts.
-    const menuBtn = (window.GTUtils && typeof window.GTUtils.findMenuTriggerFor === 'function'
-      ? window.GTUtils.findMenuTriggerFor(conv)
+    // ---- Step 1: wake + click the React actions-menu-button -----------------
+    const menuBtn = (window.GTUtils && typeof window.GTUtils.wakeMenuTrigger === 'function'
+      ? window.GTUtils.wakeMenuTrigger(conv)
       : null) || conv.querySelector(
-      'button[aria-label*="options" i], button[aria-label*="More" i], button[aria-label*="选项" i], button[aria-label*="更多" i], button[aria-label*="option" i], button[aria-haspopup="menu"], [aria-haspopup="menu"], gem-icon-button, .mat-mdc-menu-trigger'
+      '[data-test-id="actions-menu-button"], button[aria-label*="options" i], button[aria-label*="More" i], button[aria-haspopup="menu"], gem-icon-button, .mat-mdc-menu-trigger'
     );
     if (!menuBtn) throw new Error('Menu button not found');
 
     menuBtn.scrollIntoView({ behavior: 'smooth', block: 'center' });
     await delay(300);
+    // React controls listen for pointerdown/pointerup, not only click.
+    menuBtn.dispatchEvent(new PointerEvent('pointerdown', { bubbles: true, cancelable: true, pointerType: 'mouse', button: 0 }));
+    menuBtn.dispatchEvent(new PointerEvent('pointerup', { bubbles: true, cancelable: true, pointerType: 'mouse', button: 0 }));
     menuBtn.click();
-    console.log(`${LOG} Step 1: Clicked menu button`);
+    console.log(`${LOG} Step 1: clicked actions menu button`, menuBtn);
 
-    // Step 2: Wait for the menu to appear and find the Delete option
+    // ---- Step 2: find the menu, then the Delete action ---------------------
+    // New React menu may not expose role="menu"; it does expose
+    // data-test-id="delete-button". Accept any of these surfaces.
     const menu = await waitFor(() => {
-      const menus = document.querySelectorAll('[role="menu"], .mat-mdc-menu-panel, mat-menu-content, gem-menu');
-      return Array.from(menus).find(m => {
-        if (m.closest && m.closest('.gt-dialog-overlay')) return false;
-        return (m.offsetWidth > 0 || m.offsetHeight > 0);
-      });
+      const candidates = document.querySelectorAll(
+        '[role="menu"], .mat-mdc-menu-panel, mat-menu-content, gem-menu, [data-test-id*="actions-menu" i]'
+      );
+      const found = Array.from(candidates).find(m => !isOwnUI(m) && (m.offsetWidth > 0 || m.offsetHeight > 0));
+      if (found) return found;
+      // Fallback: the delete button itself is a reliable menu fingerprint.
+      const del = document.querySelector('[data-test-id="delete-button"], [data-testid="delete-button"]');
+      return del && !isOwnUI(del) && (del.offsetWidth > 0 || del.offsetHeight > 0)
+        ? (del.closest('[role="menu"], .cdk-overlay-pane, [data-test-id*="actions-menu" i]') || del.parentElement)
+        : null;
     }, 3000, 150);
 
-    if (!menu) throw new Error('Menu not found');
+    if (!menu) throw new Error('Menu not found after click');
 
-    // Record the menu's overlay pane so we can exclude it from dialog searches later
     const menuOverlayPane = menu.closest('.cdk-overlay-pane');
-
-    const deleteKeywords = [
-      'delete', '删除', '刪除', '削除', 'löschen', 'eliminar', 'supprimer',
-      'elimina', 'eliminare', 'excluir', 'deletar', 'apagar', '삭제', 'удалить',
-      'удаление', 'हट', 'मिटा', 'حذف', 'sil', 'verwijderen', 'usuń', 'xóa', 'ลบ', 'hapus'
-    ];
-
-    const cancelKeywords = [
-      'cancel', '取消', '취소', 'abbrechen', 'cancelar', 'annuler',
-      'annulla', 'отмена', 'キャンセル', 'batal', 'hủy'
-    ];
-
-    const deleteItem = Array.from(menu.querySelectorAll('[role="menuitem"], button, .mat-mdc-menu-item'))
-      .find(item => {
-        const text = (item.textContent || '').trim().toLowerCase();
-        const aria = (item.getAttribute('aria-label') || '').trim().toLowerCase();
-        return deleteKeywords.some(kw => text.includes(kw) || aria.includes(kw));
-      });
+    const deleteItem =
+      menu.querySelector('[data-test-id="delete-button"], [data-testid="delete-button"]') ||
+      Array.from(menu.querySelectorAll('[role="menuitem"], button, .mat-mdc-menu-item, [data-test-id*="delete" i]'))
+        .find(item => !isCancel(item) && isDestructive(item));
 
     if (!deleteItem) throw new Error('Delete option not found in menu');
 
-    console.log(`${LOG} Step 2: Found delete item: "${(deleteItem.textContent || '').trim()}"`);
+    console.log(`${LOG} Step 2: found delete action`, deleteItem);
+    deleteItem.dispatchEvent(new PointerEvent('pointerdown', { bubbles: true, cancelable: true, pointerType: 'mouse', button: 0 }));
     deleteItem.click();
-    console.log(`${LOG} Step 3: Clicked delete item, waiting for confirmation dialog...`);
+    console.log(`${LOG} Step 3: clicked delete action`);
 
-    // Step 3: Wait for the CONFIRMATION DIALOG to appear
-    // Critical: The dialog will appear in a NEW .cdk-overlay-pane, DIFFERENT from the menu's pane
-    await delay(500);
-
-    const confirmKeywords = [
-      'confirm', '确认', '確認', '確定', 'delete', '删除', '刪除', '削除', 'löschen', 'eliminar', 'supprimer',
-      'bestätigen', 'confirmar', 'confirmer', 'conferma', '확인', '삭제', 'подтвердить',
-      'onayla', 'bevestigen', 'potwierdź', 'xác nhận', 'ยืนยัน', 'konfirmasi'
-    ];
+    // ---- Step 3: confirmation dialog (CDK pane OR React portal) ------------
+    await delay(400);
 
     const confirmBtn = await waitFor(() => {
-      // Find ALL overlay panes, but EXCLUDE the menu's pane and GT's own dialog overlays
-      const allPanes = Array.from(document.querySelectorAll('.cdk-overlay-pane'));
-      const dialogPanes = allPanes.filter(pane => {
-        // Exclude the menu overlay pane
-        if (menuOverlayPane && pane === menuOverlayPane) return false;
-        // Exclude GT's own dialogs
-        if (pane.closest('.gt-dialog-overlay') || pane.classList.contains('gt-dialog-overlay')) return false;
-        // Must contain a dialog or buttons (not just another menu)
-        const hasDialogRole = pane.querySelector('[role="dialog"], .mat-mdc-dialog-container, [role="alertdialog"]');
-        const hasButtons = pane.querySelectorAll('button, [role="button"]').length >= 2;
-        return hasDialogRole || hasButtons;
-      });
+      // Priority 1: any visible dialog surface, regardless of framework.
+      const surfaces = Array.from(document.querySelectorAll(
+        '.cdk-overlay-pane, [role="dialog"], [role="alertdialog"], mat-dialog-container, .mat-mdc-dialog-container'
+      )).filter(s => !isOwnUI(s) && (s.offsetWidth > 0 || s.offsetHeight > 0));
 
-      console.log(`${LOG} Dialog search: found ${dialogPanes.length} candidate dialog panes (excluded menu pane: ${!!menuOverlayPane})`);
-
-      for (const dialog of dialogPanes) {
-        const buttons = Array.from(dialog.querySelectorAll('button, [role="button"]'));
-        console.log(`${LOG}   Dialog pane has ${buttons.length} buttons: ${buttons.map(b => `"${(b.textContent||'').trim()}"`).join(', ')}`);
-
-        // Strategy A: Find a button matching delete/confirm keywords (excluding cancel)
-        const matchedBtn = buttons.find(b => {
-          const text = (b.textContent || '').trim().toLowerCase();
-          const aria = (b.getAttribute('aria-label') || '').trim().toLowerCase();
-
-          // Skip cancel buttons
-          if (cancelKeywords.some(kw => text.includes(kw) || aria.includes(kw))) return false;
-
-          return deleteKeywords.some(kw => text.includes(kw) || aria.includes(kw)) ||
-            confirmKeywords.some(kw => text.includes(kw) || aria.includes(kw));
-        });
-
-        if (matchedBtn) {
-          console.log(`${LOG}   → Matched confirm button: "${(matchedBtn.textContent||'').trim()}"`);
-          return matchedBtn;
-        }
-
-        // Strategy B: In a 2-button dialog (Cancel + Confirm), pick the non-cancel button
-        if (buttons.length >= 2) {
-          const nonCancelBtns = buttons.filter(b => {
-            const text = (b.textContent || '').trim().toLowerCase();
-            return !cancelKeywords.some(kw => text.includes(kw));
-          });
-          if (nonCancelBtns.length === 1) {
-            console.log(`${LOG}   → Fallback: only non-cancel button: "${(nonCancelBtns[0].textContent||'').trim()}"`);
-            return nonCancelBtns[0];
-          }
-          // If multiple non-cancel buttons, pick the last one (usually the primary/destructive action)
-          if (nonCancelBtns.length > 1) {
-            const last = nonCancelBtns[nonCancelBtns.length - 1];
-            console.log(`${LOG}   → Fallback: last non-cancel button: "${(last.textContent||'').trim()}"`);
-            return last;
-          }
-        }
+      for (const surface of surfaces) {
+        const buttons = Array.from(surface.querySelectorAll('button, [role="button"], gem-button'))
+          .filter(b => isVisible(b));
+        if (!buttons.length) continue;
+        const target = buttons.find(b => !isCancel(b) && isDestructive(b));
+        if (target) return target;
+        // Two-button dialog: Cancel + destructive action.
+        const nonCancel = buttons.filter(b => !isCancel(b));
+        if (nonCancel.length >= 1) return nonCancel[nonCancel.length - 1];
       }
 
-      // Strategy C: Look for any alertdialog or role="dialog" ANYWHERE (not just in overlay panes)
-      const anyDialogs = document.querySelectorAll('[role="alertdialog"], [role="dialog"]:not(.gt-dialog-overlay *)');
-      for (const dialog of anyDialogs) {
-        if (dialog.closest('.gt-dialog-overlay')) continue;
-        const buttons = Array.from(dialog.querySelectorAll('button, [role="button"]'));
-        const matchedBtn = buttons.find(b => {
-          const text = (b.textContent || '').trim().toLowerCase();
-          if (cancelKeywords.some(kw => text.includes(kw))) return false;
-          return deleteKeywords.some(kw => text.includes(kw)) || confirmKeywords.some(kw => text.includes(kw));
-        });
-        if (matchedBtn) {
-          console.log(`${LOG}   → Strategy C matched in [role="dialog"]: "${(matchedBtn.textContent||'').trim()}"`);
-          return matchedBtn;
-        }
-      }
-
-      return null;
+      // Priority 2: a lone destructive button anywhere outside our own UI.
+      const anyButtons = Array.from(document.querySelectorAll('button, [role="button"], gem-button'))
+        .filter(b => !isOwnUI(b) && isVisible(b) && !isCancel(b) && isDestructive(b));
+      return anyButtons.length ? anyButtons[anyButtons.length - 1] : null;
     }, 4000, 200);
 
     if (!confirmBtn) {
-      console.error(`${LOG} FAILED: Confirm button not found after 4s. DOM snapshot of overlay panes:`);
-      document.querySelectorAll('.cdk-overlay-pane').forEach((p, i) => {
-        console.error(`${LOG}   Pane ${i}: ${p.innerHTML.substring(0, 200)}`);
-      });
-      throw new Error('Confirm button in dialog not found');
+      const snapshot = Array.from(document.querySelectorAll('.cdk-overlay-pane, [role="dialog"], [role="alertdialog"]'))
+        .filter(s => !isOwnUI(s))
+        .map(s => (s.textContent || '').trim().slice(0, 160));
+      console.error(`${LOG} Confirm button not found; visible dialogs:`, snapshot);
+      throw new Error('Confirm button not found: ' + (snapshot.join(' | ') || 'no dialog surfaced'));
     }
 
-    console.log(`${LOG} Step 4: Clicking confirm button: "${(confirmBtn.textContent||'').trim()}"`);
+    console.log(`${LOG} Step 4: confirming with`, confirmBtn);
+    confirmBtn.dispatchEvent(new PointerEvent('pointerdown', { bubbles: true, cancelable: true, pointerType: 'mouse', button: 0 }));
     confirmBtn.click();
 
-    // Step 5: Truth Verification — wait up to 5s for the conversation element to be unmounted from DOM
-    console.log(`${LOG} Step 5: Waiting for DOM unmount verification...`);
+    // ---- Step 5: verify the row actually leaves the DOM --------------------
     const isUnmounted = await waitFor(() => {
       return !document.body.contains(conv) || (conv.offsetWidth === 0 && conv.offsetHeight === 0);
     }, 5000, 200).then(() => true).catch(() => false);
 
     if (!isUnmounted) {
-      console.error(`${LOG} FAILED: Conv element still in DOM after 5s. Contains: ${document.body.contains(conv)}, offsetW: ${conv.offsetWidth}, offsetH: ${conv.offsetHeight}`);
-      throw new Error('Conversation element was not unmounted from DOM by Gemini');
+      throw new Error('Conversation still in DOM after confirm');
     }
 
-    console.log(`${LOG} Step 6: ✅ Successfully deleted & verified`);
-
-    // Clean up lingering overlays non-destructively
+    console.log(`${LOG} Step 5: ✅ deleted & verified`);
     await delay(200);
     dismissAllOverlays();
     await delay(200);
@@ -620,16 +579,22 @@
     });
   }
 
-  function showResultDialog(deleted, failed) {
+  function showResultDialog(deleted, failed, reasons) {
     const overlay = document.createElement('div');
     overlay.className = 'gt-dialog-overlay';
     if (isDark()) overlay.setAttribute('data-gcn-theme', 'dark');
+
+    const uniqueReasons = Array.from(new Set(reasons || [])).slice(0, 3);
+    const reasonHtml = uniqueReasons.length
+      ? `<div class="gt-dialog-warning" style="max-height:120px;overflow:auto;text-align:left;font-size:12px">${uniqueReasons.map(r => '• ' + r).join('<br>')}</div>`
+      : '';
 
     overlay.innerHTML = `
       <div class="gt-dialog">
         <h3>🎉 Batch Deletion Complete</h3>
         <p>✅ Successfully deleted: <strong>${deleted}</strong> conversation(s)</p>
         ${failed > 0 ? `<p class="gt-dialog-warning">❌ Failed to delete: <strong>${failed}</strong> conversation(s)</p>` : ''}
+        ${reasonHtml}
         <div class="gt-dialog-actions">
           <button class="gt-btn gt-btn-primary gt-dialog-ok">OK</button>
         </div>

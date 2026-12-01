@@ -215,11 +215,19 @@
     if (!row) return null;
     const preferred = row.querySelector(
       '[data-test-id="actions-menu-button"], [data-testid="actions-menu-button"]'
-    );
+    ) || row.querySelector('[data-test-id*="actions-menu" i]');
+    if (preferred) {
+      // The React actions button is a real <button> but only renders when the
+      // row is hovered. Wake it up before returning so callers can click it.
+      if (isVisibleEl(preferred)) return preferred;
+      const btn = preferred.tagName === 'BUTTON' ? preferred : preferred.querySelector('button');
+      if (btn) return btn;
+      return preferred;
+    }
     const labelled = row.querySelector(
       '[aria-label*="options" i], [aria-label*="More" i], [aria-label*="选项" i], [aria-label*="更多" i], [aria-label*="option" i]'
     );
-    const trigger = preferred || labelled || row.querySelector(MENU_TRIGGER_SELECTOR);
+    const trigger = labelled || row.querySelector(MENU_TRIGGER_SELECTOR);
     if (!trigger) return null;
     // A custom-element host (gem-icon-button) does not reliably forward a
     // synthetic .click() to its inner <button>. Click the real button instead.
@@ -228,6 +236,22 @@
       if (inner) return inner;
     }
     return trigger;
+  }
+
+  /**
+   * React actions buttons are conditionally rendered on hover. Simulate a
+   * pointer entry so the trigger exists before we try to click it.
+   */
+  function wakeMenuTrigger(row) {
+    if (!row) return null;
+    let trigger = findMenuTriggerFor(row);
+    if (trigger) return trigger;
+    const opts = { bubbles: true, cancelable: true, composed: true };
+    row.dispatchEvent(new PointerEvent('pointerenter', { ...opts, pointerType: 'mouse' }));
+    row.dispatchEvent(new MouseEvent('mouseover', opts));
+    row.dispatchEvent(new MouseEvent('mouseenter', opts));
+    trigger = findMenuTriggerFor(row);
+    return trigger || null;
   }
 
   const _convIdCache = new WeakMap();
@@ -460,6 +484,7 @@
     findSidebar,
     findConversationItems,
     findMenuTriggerFor,
+    wakeMenuTrigger,
     getStableConvId,
     isVisibleEl,
     MENU_TRIGGER_SELECTOR,

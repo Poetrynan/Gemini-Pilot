@@ -14,6 +14,11 @@ All notable changes to this project are documented in this file.
   - `GTUtils.findMenuTriggerFor()` returns the real `<button>` behind `actions-menu-button`; dispatching `.click()` on a custom-element host would not open the native menu.
   - Deletion flow now also recognises `gem-menu` panels when resolving the native Delete action.
 
+### Fixed — deletion stalled at 0/N after confirmation (same React migration)
+
+- **Root cause**: `deleteConversation()` relied exclusively on legacy CDK structures (`role="menu"`, `.cdk-overlay-pane`, `[role="menuitem"]`). The React island menu exposes `data-test-id="actions-menu-button"` / `data-test-id="delete-button"` and listens for `pointerdown`, so the old flow threw `Menu button not found` / `Menu not found` and failed every row.
+- **Fix**: menu trigger resolution now wakes the hover-gated React button via `GTUtils.wakeMenuTrigger()`; clicks dispatch both `pointerdown` and `click`; the Delete action is located via `data-test-id="delete-button"` first; confirmation dialogs are searched across CDK panes **and** React dialog surfaces; failure reasons are surfaced in the result dialog instead of only in the console.
+
 ### Added
 
 - `GTBatchDelete.diagnose()` — a read-only self-check that reports the detected sidebar, row count, IDs and trigger status.
