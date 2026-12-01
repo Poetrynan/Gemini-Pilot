@@ -16,13 +16,15 @@ Keeping these stages separate matters: a symptom in stage 2 says nothing about s
 
 ## DOM generations
 
-| | Legacy (Angular Material) | Current (React island) |
+**Critical: the page is a hybrid, not fully React.** Only the conversation rows were migrated to a React island; the three-dots menu and its confirmation dialog are still Angular Material / CDK overlays. Assuming the whole page became React caused three rounds of wrong fixes.
+
+| | Legacy | Current |
 | :--- | :--- | :--- |
-| Conversation row | `<conversation-item-viewer>` / `<li role="listitem">` | `<div data-test-id="conversation" data-conversation-id="<id>">` |
-| Three-dots trigger | `<button aria-label="More options…">` | `<button data-test-id="actions-menu-button">` |
+| Conversation row | `<conversation-item-viewer>` / `<li role="listitem">` (Angular) | `<div data-test-id="conversation" data-conversation-id="<id>">` (React island) |
+| Three-dots trigger | `<button aria-label="More options…">` | `<button aria-label="More options for <title>">` — **still Angular**, `aria-label` is authoritative |
 | Title | text content | `data-test-id="conversation-title"` |
 | Navigation link | `a[href*="/app/"]` | `/app/$conversationId` template (not always an anchor) |
-| Menu panel | `.mat-mdc-menu-panel` / `[role="menu"]` | React menu with `role="menu"` |
+| Menu panel | `.mat-mdc-menu-panel` / `[role="menu"]` | **same CDK panel** — unchanged |
 
 The authoritative markers for the current generation were recovered from the shipped island bundle `islands/assets/sidenav-D9b9p_Gh.js`.
 
@@ -49,21 +51,23 @@ Results are cached in a `WeakMap`, so re-renders and Shift-range selection never
 
 ## Deletion flow across frameworks
 
-The per-row deletion engine must survive two menu implementations:
+Only the row lookup changed; the menu and dialog remain CDK. Verified against a real run trace on 2026-12-01:
 
-| Step | Legacy CDK | Current React island |
-| :--- | :--- | :--- |
-| Trigger | `button[aria-label*="options"]` | `[data-test-id="actions-menu-button"]` (hover-gated) |
-| Open menu | `.click()` | `pointerdown` + `pointerup` + `.click()` |
-| Menu surface | `[role="menu"]`, `.mat-mdc-menu-panel` | `[data-test-id*="actions-menu"]`, or the `delete-button` itself as a fingerprint |
-| Delete action | `[role="menuitem"]` with delete text | `[data-test-id="delete-button"]` first, text match as fallback |
-| Confirm dialog | `.cdk-overlay-pane` with `[role="dialog"]` | any visible dialog surface / React portal, then a page-wide destructive-button scan |
+| Step | Working selector (both generations) |
+| :--- | :--- |
+| Trigger inside row | `[aria-label*="More options"]` / `button[aria-label*="options"]` |
+| Open menu | `pointerdown` + `pointerup` + `.click()` |
+| Menu surface | `[role="menu"]`, `.mat-mdc-menu-panel`, `mat-menu-content`, `gem-menu` — **exactly the selectors `folders.js` uses to inject Batch Select** |
+| Delete action | `[data-test-id="delete-button"]` first, text match as fallback |
+| Confirm dialog | `.cdk-overlay-pane` with `[role="dialog"]`, plus a page-wide destructive-button fallback |
 
-`GTUtils.wakeMenuTrigger()` simulates pointer entry on the row so the React actions button is rendered before it is clicked. Failure reasons from each row are collected and shown in the result dialog, making a stalled run diagnosable without DevTools.
+**Do not add `[data-test-id*="actions-menu"]` to the menu-surface selector.** It matches the `actions-menu-icon` trigger button itself (whose inner HTML is a `mdc-icon-button`), producing `Delete option not found in menu` on every row. This exact mistake caused the 2026-12-01 failure.
+
+`GTUtils.wakeMenuTrigger()` simulates pointer entry on the row so the hover-gated trigger is rendered before clicking. Failure reasons from each row are collected into `runTrace[]` and shown in the result dialog with a copy button, making a stalled run diagnosable without DevTools.
 
 ## Custom-element click trap
 
-Clicking a custom-element host with a synthetic `.click()` does not reliably reach the inner `<button>` that owns the menu trigger. `findMenuTriggerFor()` therefore prefers the real `<button>` inside `[data-test-id="actions-menu-button"]`, and falls back to the legacy labelled button.
+Clicking a custom-element host with a synthetic `.click()` does not reliably reach the inner `<button>` that owns the menu trigger. `findMenuTriggerFor()` therefore prefers an actual `<button>` (labelled `aria-label*="More options"`), and only falls back to a custom-element host if no real button exists.
 
 ## Built-in diagnostics
 

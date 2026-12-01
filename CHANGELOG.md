@@ -14,10 +14,12 @@ All notable changes to this project are documented in this file.
   - `GTUtils.findMenuTriggerFor()` returns the real `<button>` behind `actions-menu-button`; dispatching `.click()` on a custom-element host would not open the native menu.
   - Deletion flow now also recognises `gem-menu` panels when resolving the native Delete action.
 
-### Fixed — deletion stalled at 0/N after confirmation (same React migration)
+### Fixed — deletion stalled at 0/N after confirmation (2026-12-01)
 
-- **Root cause**: `deleteConversation()` relied exclusively on legacy CDK structures (`role="menu"`, `.cdk-overlay-pane`, `[role="menuitem"]`). The React island menu exposes `data-test-id="actions-menu-button"` / `data-test-id="delete-button"` and listens for `pointerdown`, so the old flow threw `Menu button not found` / `Menu not found` and failed every row.
-- **Fix**: menu trigger resolution now wakes the hover-gated React button via `GTUtils.wakeMenuTrigger()`; clicks dispatch both `pointerdown` and `click`; the Delete action is located via `data-test-id="delete-button"` first; confirmation dialogs are searched across CDK panes **and** React dialog surfaces; failure reasons are surfaced in the result dialog instead of only in the console.
+- **Root cause**: `deleteConversation()` mixed up two DOM generations. A real run trace showed `GEM-ICON-BUTTON[actions-menu-icon]` being detected as the menu panel, because `[data-test-id*="actions-menu"]` had been added to the menu selector and matched the trigger button itself. Every row then failed with `Delete option not found in menu`.
+- **Key finding**: the sidebar is **hybrid** — conversation rows are a React island, but the three-dots menu and confirmation dialog remain Angular Material / CDK overlays. The menu selectors already proven by `folders.js` (`[role="menu"]`, `.mat-mdc-menu-panel`, `mat-menu-content`) are the correct ones.
+- **Fix**: menu detection now uses only those proven selectors; the trigger is resolved by `aria-label*="More options"`; clicks dispatch `pointerdown` + `pointerup` + `click`; the Delete action prefers `data-test-id="delete-button"`; confirmation supports CDK panes with a page-wide fallback. A per-step `runTrace[]` with a copy button is shown in the result dialog.
+- **Verified**: user confirmed all four selected conversations deleted successfully after this fix.
 
 ### Added
 
