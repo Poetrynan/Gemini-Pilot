@@ -446,31 +446,34 @@
     // New React menu may not expose role="menu"; it does expose
     // data-test-id="delete-button". Accept any of these surfaces.
     const menu = await waitFor(() => {
+      // ONLY these selectors — proven by folders.js injecting Batch Select
+      // into the very same panel. NEVER add [data-test-id*="actions-menu"]:
+      // it matches the actions-menu-icon TRIGGER button, not the panel.
       const candidates = document.querySelectorAll(
-        '[role="menu"], .mat-mdc-menu-panel, mat-menu-content, gem-menu, [data-test-id*="actions-menu" i]'
+        '[role="menu"], .mat-mdc-menu-panel, mat-menu-content, gem-menu'
       );
-      // The trigger button itself matches [data-test-id*="actions-menu"] — exclude
-      // it and anything that contains no actionable children.
       const found = Array.from(candidates).find(m =>
         !isOwnUI(m) &&
         m !== menuBtn &&
         !menuBtn.contains(m) &&
         (m.offsetWidth > 0 || m.offsetHeight > 0) &&
-        m.querySelectorAll('button, [role="menuitem"], [role="button"], [data-test-id]').length > 0
+        m.querySelectorAll('button, [role="menuitem"], [role="button"]').length > 0
       );
       if (found) return found;
       // Fallback: the delete button itself is a reliable menu fingerprint.
       const del = document.querySelector('[data-test-id="delete-button"], [data-testid="delete-button"]');
       return del && !isOwnUI(del) && (del.offsetWidth > 0 || del.offsetHeight > 0)
-        ? (del.closest('[role="menu"], .cdk-overlay-pane, [data-test-id*="actions-menu" i]') || del.parentElement)
+        ? (del.closest('[role="menu"], .mat-mdc-menu-panel, mat-menu-content, .cdk-overlay-pane') || del.parentElement)
         : null;
     }, 3000, 150);
 
     if (!menu) {
+      const candidates = Array.from(document.querySelectorAll(
+        '[role="menu"], .mat-mdc-menu-panel, mat-menu-content, gem-menu, [data-test-id*="menu" i]'
+      )).map(m => m.tagName + '[' + (m.getAttribute('role') || m.getAttribute('data-test-id') || '') + ']');
       const delBtn = document.querySelector('[data-test-id="delete-button"], [data-testid="delete-button"]');
-      trace('FAIL step2', 'no menu. delete-button-in-DOM=' + !!delBtn +
-        ' roleMenus=' + document.querySelectorAll('[role="menu"]').length +
-        ' visibleOverlays=' + document.querySelectorAll('.cdk-overlay-pane').length);
+      trace('FAIL step2', 'no menu. candidates=' + candidates.slice(0, 12).join(',') +
+        ' delete-button-in-DOM=' + !!delBtn);
       throw new Error('Menu not found after click');
     }
     trace('step2', 'menu=' + menu.tagName + '[' + (menu.getAttribute('data-test-id') || menu.getAttribute('role') || '') + ']');
