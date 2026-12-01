@@ -17,6 +17,20 @@
   let cachedBarElements = null;
   let activeSidebar = null;
 
+  function escapeHtml(s) {
+    return String(s == null ? '' : s).replace(/[&<>"']/g, m =>
+      ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[m]));
+  }
+
+  // Persistent, read-only trace of one batch run. Surfaces in the result dialog
+  // so a failure is diagnosable without opening DevTools.
+  let runTrace = [];
+  function trace(step, detail) {
+    runTrace.push(step + ': ' + (detail === undefined ? '' : String(detail).slice(0, 180)));
+    if (runTrace.length > 60) runTrace.shift();
+    console.log('[GT trace]', step, detail);
+  }
+
   // ======================== Robust DOM Finder ========================
 
   function findSidebar() {
@@ -304,6 +318,8 @@
       let deleted = 0;
       let failed = 0;
       const failureReasons = [];
+      runTrace = [];
+      trace('start', 'selected=' + selectedConversations.size);
 
       while (selectedConversations.size > 0) {
         const conversations = getConversationItems();
@@ -317,6 +333,7 @@
         }
 
         const convId = getConversationId(convToDelete);
+        trace('row ' + (deleted + failed + 1), 'id=' + convId + ' title=' + (convToDelete.textContent || '').trim().slice(0, 40));
         try {
           await deleteConversation(convToDelete);
           deleted++;
@@ -411,7 +428,11 @@
       : null) || conv.querySelector(
       '[data-test-id="actions-menu-button"], button[aria-label*="options" i], button[aria-label*="More" i], button[aria-haspopup="menu"], gem-icon-button, .mat-mdc-menu-trigger'
     );
-    if (!menuBtn) throw new Error('Menu button not found');
+    if (!menuBtn) {
+      trace('FAIL step1', 'no actions-menu-button inside row. rowHTML=' + conv.outerHTML.slice(0, 260));
+      throw new Error('Menu button not found');
+    }
+    trace('step1', 'menuBtn=' + (menuBtn.getAttribute('data-test-id') || menuBtn.getAttribute('aria-label') || menuBtn.tagName));
 
     menuBtn.scrollIntoView({ behavior: 'smooth', block: 'center' });
     await delay(300);
@@ -428,7 +449,15 @@
       const candidates = document.querySelectorAll(
         '[role="menu"], .mat-mdc-menu-panel, mat-menu-content, gem-menu, [data-test-id*="actions-menu" i]'
       );
-      const found = Array.from(candidates).find(m => !isOwnUI(m) && (m.offsetWidth > 0 || m.offsetHeight > 0));
+      // The trigger button itself matches [data-test-id*="actions-menu"] — exclude
+      // it and anything that contains no actionable children.
+      const found = Array.from(candidates).find(m =>
+        !isOwnUI(m) &&
+        m !== menuBtn &&
+        !menuBtn.contains(m) &&
+        (m.offsetWidth > 0 || m.offsetHeight > 0) &&
+        m.querySelectorAll('button, [role="menuitem"], [role="button"], [data-test-id]').length > 0
+      );
       if (found) return found;
       // Fallback: the delete button itself is a reliable menu fingerprint.
       const del = document.querySelector('[data-test-id="delete-button"], [data-testid="delete-button"]');
@@ -437,7 +466,14 @@
         : null;
     }, 3000, 150);
 
-    if (!menu) throw new Error('Menu not found after click');
+    if (!menu) {
+      const delBtn = document.querySelector('[data-test-id="delete-button"], [data-testid="delete-button"]');
+      trace('FAIL step2', 'no menu. delete-button-in-DOM=' + !!delBtn +
+        ' roleMenus=' + document.querySelectorAll('[role="menu"]').length +
+        ' visibleOverlays=' + document.querySelectorAll('.cdk-overlay-pane').length);
+      throw new Error('Menu not found after click');
+    }
+    trace('step2', 'menu=' + menu.tagName + '[' + (menu.getAttribute('data-test-id') || menu.getAttribute('role') || '') + ']');
 
     const menuOverlayPane = menu.closest('.cdk-overlay-pane');
     const deleteItem =
@@ -445,7 +481,11 @@
       Array.from(menu.querySelectorAll('[role="menuitem"], button, .mat-mdc-menu-item, [data-test-id*="delete" i]'))
         .find(item => !isCancel(item) && isDestructive(item));
 
-    if (!deleteItem) throw new Error('Delete option not found in menu');
+    if (!deleteItem) {
+      trace('FAIL step2b', 'menuHTML=' + menu.innerHTML.slice(0, 300));
+      throw new Error('Delete option not found in menu');
+    }
+    trace('step2b', 'deleteItem=' + (deleteItem.getAttribute('data-test-id') || (deleteItem.textContent || '').trim().slice(0, 30)));
 
     console.log(`${LOG} Step 2: found delete action`, deleteItem);
     deleteItem.dispatchEvent(new PointerEvent('pointerdown', { bubbles: true, cancelable: true, pointerType: 'mouse', button: 0 }));
@@ -482,10 +522,12 @@
       const snapshot = Array.from(document.querySelectorAll('.cdk-overlay-pane, [role="dialog"], [role="alertdialog"]'))
         .filter(s => !isOwnUI(s))
         .map(s => (s.textContent || '').trim().slice(0, 160));
+      trace('FAIL step3', 'dialogs=' + JSON.stringify(snapshot));
       console.error(`${LOG} Confirm button not found; visible dialogs:`, snapshot);
       throw new Error('Confirm button not found: ' + (snapshot.join(' | ') || 'no dialog surfaced'));
     }
 
+    trace('step3', 'confirmBtn=' + (confirmBtn.textContent || '').trim().slice(0, 40));
     console.log(`${LOG} Step 4: confirming with`, confirmBtn);
     confirmBtn.dispatchEvent(new PointerEvent('pointerdown', { bubbles: true, cancelable: true, pointerType: 'mouse', button: 0 }));
     confirmBtn.click();
@@ -496,9 +538,11 @@
     }, 5000, 200).then(() => true).catch(() => false);
 
     if (!isUnmounted) {
+      trace('FAIL step4', 'conv still in DOM after confirm 5s');
       throw new Error('Conversation still in DOM after confirm');
     }
 
+    trace('step4', 'unmounted OK');
     console.log(`${LOG} Step 5: ✅ deleted & verified`);
     await delay(200);
     dismissAllOverlays();
@@ -586,16 +630,19 @@
 
     const uniqueReasons = Array.from(new Set(reasons || [])).slice(0, 3);
     const reasonHtml = uniqueReasons.length
-      ? `<div class="gt-dialog-warning" style="max-height:120px;overflow:auto;text-align:left;font-size:12px">${uniqueReasons.map(r => '• ' + r).join('<br>')}</div>`
+      ? `<div class="gt-dialog-warning" style="max-height:100px;overflow:auto;text-align:left;font-size:12px">${uniqueReasons.map(r => '• ' + escapeHtml(r)).join('<br>')}</div>`
       : '';
+    const traceText = runTrace.join('\n');
 
     overlay.innerHTML = `
-      <div class="gt-dialog">
+      <div class="gt-dialog" style="min-width:340px">
         <h3>🎉 Batch Deletion Complete</h3>
         <p>✅ Successfully deleted: <strong>${deleted}</strong> conversation(s)</p>
         ${failed > 0 ? `<p class="gt-dialog-warning">❌ Failed to delete: <strong>${failed}</strong> conversation(s)</p>` : ''}
         ${reasonHtml}
+        ${failed > 0 ? `<details style="text-align:left;font-size:11px;margin-top:8px"><summary>诊断日志 (点击展开)</summary><pre id="gt-trace-text" style="max-height:160px;overflow:auto;white-space:pre-wrap;word-break:break-all">${escapeHtml(traceText)}</pre></details>` : ''}
         <div class="gt-dialog-actions">
+          ${failed > 0 ? '<button class="gt-btn gt-dialog-copy">复制诊断</button>' : ''}
           <button class="gt-btn gt-btn-primary gt-dialog-ok">OK</button>
         </div>
       </div>
@@ -603,6 +650,20 @@
 
     document.body.appendChild(overlay);
 
+    const copyBtn = overlay.querySelector('.gt-dialog-copy');
+    if (copyBtn) {
+      copyBtn.addEventListener('click', async () => {
+        const text = 'GT Batch Delete trace\n' + traceText + '\n\nReasons:\n' + uniqueReasons.join('\n');
+        try {
+          await navigator.clipboard.writeText(text);
+          copyBtn.textContent = '已复制 ✓';
+        } catch (e) {
+          const pre = overlay.querySelector('#gt-trace-text');
+          if (pre) { const r = document.createRange(); r.selectNodeContents(pre); const s = window.getSelection(); s.removeAllRanges(); s.addRange(r); }
+          copyBtn.textContent = '已选中，请 Ctrl+C';
+        }
+      });
+    }
     overlay.querySelector('.gt-dialog-ok').addEventListener('click', () => {
       overlay.remove();
     });
